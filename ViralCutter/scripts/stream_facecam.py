@@ -212,11 +212,13 @@ CLUSTER_TOL = 0.07        # centre distance (fraction of frame width) within one
 
 
 def find_streamer_face(per_frame_faces, W, H):
-    """Median face box (x, y, w, h) of the dominant stable small-face cluster, or None.
+    """Median face box (x, y, w, h) of the streamer, or None.
 
-    Returns (box, share, spread) where share is the fraction of samples containing it.
+    The streamer is the biggest face that is present in (almost) as many samples as the most
+    frequent face: posters / people in the background of the cam are smaller, faces in the
+    watched content come and go. Returns (box, share, spread).
     """
-    clusters = []  # each: list of (frame_idx, face)
+    clusters = []
     for fi, faces in enumerate(per_frame_faces):
         for f in faces:
             if f[3] > H * MAX_CAM_FACE_H or f[3] < H * 0.025:
@@ -234,22 +236,30 @@ def find_streamer_face(per_frame_faces, W, H):
             else:
                 best.append((fi, f))
     n = max(1, len(per_frame_faces))
-    scored = []
+    cands = []
     for c in clusters:
-        frames = {fi for fi, _ in c}
-        share = len(frames) / n
         boxes = np.array([g[:4] for _, g in c])
-        centres_x = boxes[:, 0] + boxes[:, 2] / 2
-        spread = float(np.std(centres_x)) / W
-        scored.append((share, -spread, c, boxes))
-    if not scored:
+        med = np.median(boxes, axis=0)
+        # support: frames with a similar-sized face near this spot (a moving streamer can
+        # split into several clusters; this counts them together)
+        mcx, mcy, size = med[0] + med[2] / 2, med[1] + med[3] / 2, max(med[2], med[3])
+        share = sum(
+            any(np.hypot(f[0] + f[2] / 2 - mcx, f[1] + f[3] / 2 - mcy) <= max(W * CLUSTER_TOL, 1.2 * size)
+                and 0.5 <= f[3] / max(1.0, med[3]) <= 2.0 for f in faces)
+            for faces in per_frame_faces) / n
+        spread = float(np.std(boxes[:, 0] + boxes[:, 2] / 2)) / W
+        cut = 0.6 if med[1] < 2 else 1.0           # face cut by the frame top: poster/background
+        cands.append((share, med, spread, cut))
+    if not cands:
         return None
-    scored.sort(key=lambda s: (s[0], s[1]), reverse=True)
-    share, neg_spread, c, boxes = scored[0]
-    if share < MIN_CLUSTER_SHARE:
+    top_share = max(c[0] for c in cands)
+    if top_share < MIN_CLUSTER_SHARE:
         return None
-    box = tuple(float(v) for v in np.median(boxes, axis=0))
-    return box, share, -neg_spread
+    # The streamer: present in (almost) as many samples as the most frequent face, and the
+    # biggest such face (background people / posters in the cam are smaller).
+    pool = [c for c in cands if c[0] >= max(MIN_CLUSTER_SHARE, top_share * 0.7)]
+    share, med, spread, _ = max(pool, key=lambda c: c[0] * np.sqrt(c[1][3]) * c[3])
+    return tuple(float(v) for v in med), share, spread
 
 
 # --------------------------------------------------------------------------- #
@@ -313,56 +323,87 @@ def _best_step(profile, lo, hi, inside_is_right, min_contrast=0.12, edge_profile
     return best, contrast
 
 
-def cam_box_from_face(face, stab, edges, W, H):
-    """Estimate the facecam rectangle (x, y, w, h) in source pixels around the streamer's face."""
+def _vline(edges, r0, r1, c):
+    c0, c1 = max(0, c - 1), min(edges.shape[1], c + 2)
+    return float(np.mean(np.max(edges[r0:r1, c0:c1], axis=1) > 0.5))
+
+
+def _hline(edges, c0, c1, r):
+    r0, r1 = max(0, r - 1), min(edges.shape[0], r + 2)
+    return float(np.mean(np.max(edges[r0:r1, c0:c1], axis=0) > 0.5))
+
+
+def cam_box_from_face(face, stab, edges, W, H, aspect=0.75):
+    """Facecam rectangle (x, y, w, h) around the streamer's face.
+
+    Sides: the strongest persistent straight border line (overlay frame) in reach of the
+    face; the frame edge when the cam sits in a corner. Bottom: border line that also gives
+    a plausible webcam aspect (about 4:3), else 4:3. Moving bodies do not count as borders.
+    """
     mh, mw = stab.shape
     s = mw / float(W)
     fx, fy, fw, fh = face[0] * s, face[1] * s, face[2] * s, face[3] * s
-    reach_x = fw * 7.0
-    reach_y = fh * 5.0
-
-    # Left / right: profile over a band of rows around the head and shoulders
+    reach_x, reach_y = fw * 7.0, fh * 6.0
     r0, r1 = int(max(0, fy - fh * 0.3)), int(min(mh, fy + fh * 2.0))
-    col_prof = stab[r0:r1].mean(axis=0)
-    col_edge = np.convolve(edges[r0:r1].mean(axis=0), np.ones(3) / 3, mode="same")
+    if r1 - r0 < 4:
+        r0, r1 = int(max(0, fy)), int(min(mh, fy + fh + 4))
 
-    def side(lo_limit, hi_limit, inside_right, frame_edge, fallback):
-        idx, _ = _best_step(col_prof, lo_limit, hi_limit, inside_right, edge_profile=col_edge)
-        if idx is None:
-            # No step: the cam reaches the frame edge if that is close, else a default width
-            near = abs(frame_edge - (fx if inside_right else fx + fw)) <= reach_x
-            return frame_edge if near else fallback
-        return idx
+    def pick_x(lo, hi, frame_edge):
+        lo, hi = int(max(0, lo)), int(min(mw - 1, hi))
+        best, best_s = None, 0.0
+        for c in range(lo, hi + 1):
+            sc = _vline(edges, r0, r1, c)
+            if sc > best_s:
+                best, best_s = c, sc
+        edge_close = abs(frame_edge - (fx if frame_edge == 0 else fx + fw)) <= reach_x
+        if best is not None and best_s >= 0.4:
+            # near the frame edge only a very clear border line beats it (people, mic
+            # arms, counters inside the cam also make lines)
+            if edge_close and (abs(best - frame_edge) <= 3 or best_s < 0.7):
+                return frame_edge
+            return best
+        return frame_edge if edge_close else None
 
-    left = side(fx - reach_x, fx - fw * 0.6, True, 0, fx - fw * 2.2)
-    right = side(fx + fw * 1.6, fx + fw + reach_x, False, mw, fx + fw * 3.2)
-
-    # Top / bottom: profile over the columns between left and right
-    c0, c1 = int(max(0, left + 2)), int(min(mw, right - 2))
+    left = pick_x(fx - reach_x, fx - fw * 0.6, 0)
+    right = pick_x(fx + fw * 1.6, fx + fw + reach_x, mw)
+    if left is None:
+        left = max(0, fx - fw * 2.2)
+    if right is None:
+        right = min(mw, fx + fw * 3.2)
+    left = 0 if left <= 3 else left
+    right = mw if right >= mw - 3 else right
+    cw = right - left
+    c0, c1 = int(left + 2), int(right - 2)
     if c1 - c0 < 4:
         c0, c1 = int(fx), int(fx + fw)
-    row_prof = stab[:, c0:c1].mean(axis=1)
-    row_edge = np.convolve(edges[:, c0:c1].mean(axis=1), np.ones(3) / 3, mode="same")
 
-    def vside(lo_limit, hi_limit, inside_down, frame_edge, fallback):
-        idx, _ = _best_step(row_prof, lo_limit, hi_limit, inside_down, edge_profile=row_edge)
-        if idx is None:
-            near = abs(frame_edge - (fy if inside_down else fy + fh)) <= reach_y
-            return frame_edge if near else fallback
-        return idx
+    def pick_y(lo, hi, frame_edge, other, downward):
+        lo, hi = int(max(0, lo)), int(min(mh - 1, hi))
+        best, best_s = None, -9.0
+        for r in range(lo, hi + 1):
+            line = _hline(edges, c0, c1, r)
+            if line < 0.3:
+                continue
+            h = (r - other) if downward else (other - r)
+            sc = line - 0.8 * abs(h / max(1.0, cw) - aspect)
+            if sc > best_s:
+                best, best_s = r, sc
+        edge_close = abs(frame_edge - (fy if frame_edge == 0 else fy + fh)) <= reach_y
+        if edge_close and (best is None or abs(best - frame_edge) <= 3 or frame_edge == 0):
+            return frame_edge
+        return best
 
-    top = vside(fy - reach_y, fy - fh * 0.25, True, 0, fy - fh * 0.9)
-    bottom = vside(fy + fh * 1.5, fy + fh + reach_y, False, mh, fy + fh * 2.6)
-
-    # Snap to frame edges within a few analysis pixels
-    left = 0 if left <= 3 else left
+    top = pick_y(fy - reach_y, fy - fh * 0.25, 0, fy + fh, False)
+    if top is None:
+        top = max(0, fy - fh * 0.9)
     top = 0 if top <= 3 else top
-    right = mw if right >= mw - 3 else right
+    bottom = pick_y(fy + fh * 1.3, top + cw * 1.05, mh, top, True)
+    if bottom is None:
+        bottom = min(mh, top + cw * aspect)
     bottom = mh if bottom >= mh - 3 else bottom
 
     x, y = left / s, top / s
     w, h = (right - left) / s, (bottom - top) / s
-    # Sanity: a webcam overlay is at least ~2 face widths and at most ~60% of the frame
     w = float(np.clip(w, face[2] * 2.0, W * 0.6))
     h = float(np.clip(h, face[3] * 2.0, H * 0.7))
     x = float(np.clip(x, 0, W - w))
