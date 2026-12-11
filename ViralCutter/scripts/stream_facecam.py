@@ -379,17 +379,19 @@ def cam_box_from_face(face, stab, edges, W, H, aspect=0.75):
 
     def pick_y(lo, hi, frame_edge, other, downward):
         lo, hi = int(max(0, lo)), int(min(mh - 1, hi))
-        best, best_s = None, -9.0
+        best, best_s, best_line = None, -9.0, 0.0
         for r in range(lo, hi + 1):
             line = _hline(edges, c0, c1, r)
             if line < 0.3:
                 continue
             h = (r - other) if downward else (other - r)
-            sc = line - 0.8 * abs(h / max(1.0, cw) - aspect)
+            sc = line - 0.8 * abs(h / max(1.0, cw) - aspect) if downward else line
             if sc > best_s:
-                best, best_s = r, sc
+                best, best_s, best_line = r, sc, line
         edge_close = abs(frame_edge - (fy if frame_edge == 0 else fy + fh)) <= reach_y
-        if edge_close and (best is None or abs(best - frame_edge) <= 3 or frame_edge == 0):
+        # the frame edge wins unless a clear border line runs across the whole cam width
+        # (a banner / overlay above or below the cam)
+        if edge_close and (best is None or abs(best - frame_edge) <= 3 or best_line < 0.6):
             return frame_edge
         return best
 
