@@ -1,0 +1,23 @@
+{
+    "_comment": "Default stream layout: the facecam is detected automatically (no cam/content boxes here). Facecam + subtitles on top, the rest of the stream below.",
+    "min_top_ratio": 0.30,
+    "content_zoom": 1.0,
+    "cam_fit": "cover",
+    "cam_min_keep": 0.55,
+    "subtitle_offset": 0.11,
+    "subtitle": {
+        "font": "Arial Black",
+        "base_size": 22,
+        "highlight_size": 25,
+        "words_per_block": 3,
+        "mode": "highlight",
+        "base_color": "&H00FFFFFF&",
+        "highlight_color": "&H0000FFFF&",
+        "outline_color": "&H00000000&",
+        "shadow_color": "&H80000000&",
+        "border_style": 1,
+        "outline_thickness": 2.5,
+        "shadow_size": 1.5,
+        "uppercase": true
+    }
+}

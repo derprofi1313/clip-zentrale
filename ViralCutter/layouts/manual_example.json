@@ -1,0 +1,23 @@
+{
+    "_comment": "Fixed boxes (pixels of a 1920x1080 source, scaled for other sizes). Use when the automatic detection picks the wrong area. 'content' is optional: without it the largest area beside the cam is used.",
+    "reference_width": 1920,
+    "reference_height": 1080,
+    "cam": {"x": 1520, "y": 0, "w": 400, "h": 300},
+    "content": {"x": 0, "y": 0, "w": 1514, "h": 1080},
+    "cam_fit": "cover",
+    "subtitle": {
+        "font": "Arial Black",
+        "base_size": 22,
+        "highlight_size": 25,
+        "words_per_block": 3,
+        "mode": "highlight",
+        "base_color": "&H00FFFFFF&",
+        "highlight_color": "&H0000FFFF&",
+        "outline_color": "&H00000000&",
+        "shadow_color": "&H80000000&",
+        "border_style": 1,
+        "outline_thickness": 2.5,
+        "shadow_size": 1.5,
+        "uppercase": true
+    }
+}

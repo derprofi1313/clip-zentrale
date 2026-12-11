@@ -1,0 +1,24 @@
+# never commit keys / local settings
+ViralCutter/api_config.json
+ViralCutter/api_config.backup.json
+control_center/settings.json
+.env
+
+# environments, caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# projects, videos, models
+ViralCutter/VIRALS/
+ViralCutter/models/*
+!ViralCutter/models/.local-model-here
+*.mp4
+*.mkv
+*.mov
+*.flv
+*.ts
+*.webm
+*.wav
